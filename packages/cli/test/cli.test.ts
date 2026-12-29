@@ -145,3 +145,111 @@ test('cli loads file, syncs E2EE binary frames, writes back to disk, and watches
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function runCli(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [cliEntry, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', rejectRun);
+    child.on('close', (code) => {
+      resolveRun({ code, stdout, stderr });
+    });
+  });
+}
+
+test('--version and -v print package.json version and exit 0', async () => {
+  const pkg = JSON.parse(readFileSync(resolve(__dirname, '../package.json'), 'utf8')) as {
+    version: string;
+  };
+  for (const flag of ['--version', '-v']) {
+    const res = await runCli([flag]);
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.trim(), pkg.version);
+    assert.equal(res.stderr, '');
+  }
+});
+
+test('--help and -h print usage, options, and examples and exit 0', async () => {
+  for (const flag of ['--help', '-h']) {
+    const res = await runCli([flag]);
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, '');
+    assert.match(res.stdout, /Usage: zorv <file>/);
+    assert.match(res.stdout, /--url <web-url>/);
+    assert.match(res.stdout, /--host <addr>/);
+    assert.match(res.stdout, /--port <num>/);
+    assert.match(res.stdout, /--relay <wss-url>/);
+    assert.match(res.stdout, /--help/);
+    assert.match(res.stdout, /--version/);
+    assert.match(res.stdout, /Examples:/);
+    assert.match(res.stdout, /zorv README\.md/);
+  }
+});
+
+test('missing file, unknown option, and invalid option values exit 1 with usage on stderr', async () => {
+  const missingFile = await runCli([]);
+  assert.equal(missingFile.code, 1);
+  assert.equal(missingFile.stdout, '');
+  assert.match(missingFile.stderr, /Usage: zorv <file>/);
+
+  const unknownFlag = await runCli(['--unknown']);
+  assert.equal(unknownFlag.code, 1);
+  assert.match(unknownFlag.stderr, /Unknown option "--unknown"/);
+
+  const missingPortVal = await runCli(['notes.md', '--port']);
+  assert.equal(missingPortVal.code, 1);
+  assert.match(missingPortVal.stderr, /Missing value for --port/);
+
+  const invalidPort = await runCli(['notes.md', '--port', 'abc']);
+  assert.equal(invalidPort.code, 1);
+  assert.match(invalidPort.stderr, /Invalid port "abc"/);
+});
+
+test('--help and --version work regardless of argument position', async () => {
+  const pkg = JSON.parse(readFileSync(resolve(__dirname, '../package.json'), 'utf8')) as {
+    version: string;
+  };
+
+  const helpAfter = await runCli(['notes.md', '--port', '9000', '--help']);
+  assert.equal(helpAfter.code, 0);
+  assert.equal(helpAfter.stderr, '');
+  assert.match(helpAfter.stdout, /Usage: zorv <file>/);
+
+  const versionAfter = await runCli(['notes.md', '--port', '9000', '--version']);
+  assert.equal(versionAfter.code, 0);
+  assert.equal(versionAfter.stderr, '');
+  assert.equal(versionAfter.stdout.trim(), pkg.version);
+});
+
+test('port validation rejects negative, decimal, malformed, and out-of-range ports and accepts 0 and 65535', async () => {
+  for (const badPort of ['-1', '80.5', 'abc', '65536']) {
+    const res = await runCli(['notes.md', '--port', badPort]);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, new RegExp(`Invalid port "${badPort.replace('.', '\\.')}"`));
+  }
+
+  for (const validPort of ['0', '65535']) {
+    const res = await runCli(['notes.md', '--port', validPort, '--unknown']);
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /Unknown option "--unknown"/);
+    assert.doesNotMatch(res.stderr, /Invalid port/);
+  }
+});
+
+test('missing values for --url, --host, and --relay exit 1 with error on stderr', async () => {
+  for (const flag of ['--url', '--host', '--relay']) {
+    const res = await runCli(['notes.md', flag]);
+    assert.equal(res.code, 1);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, new RegExp(`Missing value for ${flag}`));
+  }
+});

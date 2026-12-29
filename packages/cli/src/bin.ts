@@ -2,6 +2,7 @@
 import { webcrypto } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ZorvDoc } from '@zorv/core';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -123,6 +124,50 @@ function encodeFrame(tag: number, payload: Uint8Array): Uint8Array {
   return frame;
 }
 
+const USAGE_LINE =
+  'Usage: zorv <file> [--url <web-url>] [--host <addr>] [--port <num>] [--relay <wss-url>]';
+
+function getPackageVersion(): string {
+  const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+  return pkg.version ?? '0.0.0';
+}
+
+function formatHelpText(): string {
+  return [
+    `zorv v${getPackageVersion()} — Zero-database local file P2P E2EE live sync`,
+    '',
+    USAGE_LINE,
+    '       zorv [--help | -h] [--version | -v]',
+    '',
+    'Arguments:',
+    '  <file>               Local file to share and sync (created if missing)',
+    '',
+    'Options:',
+    '  --url <web-url>      Base URL of the Zorv web app (default: http://localhost:5173)',
+    '  --host <addr>        Interface address to bind (default: 127.0.0.1)',
+    '  --port <num>         WebSocket port to bind, 0-65535 (default: 8080)',
+    '  --relay <wss-url>    External WebSocket relay URL to embed in the room link',
+    '  -h, --help           Show this help message and exit',
+    '  -v, --version        Show package version and exit',
+    '',
+    'Examples:',
+    '  zorv README.md',
+    '  zorv notes.md --port 9000',
+    '  zorv notes.md --host 0.0.0.0 --port 8080',
+    '  zorv notes.md --url https://zorv.example.com --relay wss://relay.example.com',
+  ].join('\n');
+}
+
+function failUsage(message?: string): never {
+  if (message) {
+    console.error(`Error: ${message}`);
+  }
+  console.error(USAGE_LINE);
+  console.error('Run "zorv --help" for usage examples and options.');
+  process.exit(1);
+}
+
 function parseArgs(argv: string[]): {
   filePath: string;
   baseUrl: string;
@@ -130,6 +175,15 @@ function parseArgs(argv: string[]): {
   port: number;
   relayUrl?: string;
 } {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(formatHelpText());
+    process.exit(0);
+  }
+  if (argv.includes('--version') || argv.includes('-v')) {
+    console.log(getPackageVersion());
+    process.exit(0);
+  }
+
   let filePath = '';
   let baseUrl = 'http://localhost:5173';
   let host = '127.0.0.1';
@@ -138,25 +192,40 @@ function parseArgs(argv: string[]): {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--url' && argv[i + 1]) {
-      baseUrl = argv[++i];
-    } else if (arg === '--host' && argv[i + 1]) {
-      host = argv[++i];
-    } else if (arg === '--port' && argv[i + 1] !== undefined) {
-      const parsed = Number.parseInt(argv[++i], 10);
-      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
-        port = parsed;
+    if (arg === '--url') {
+      if (i + 1 >= argv.length) {
+        failUsage('Missing value for --url');
       }
-    } else if (arg === '--relay' && argv[i + 1]) {
+      baseUrl = argv[++i];
+    } else if (arg === '--host') {
+      if (i + 1 >= argv.length) {
+        failUsage('Missing value for --host');
+      }
+      host = argv[++i];
+    } else if (arg === '--port') {
+      if (i + 1 >= argv.length) {
+        failUsage('Missing value for --port');
+      }
+      const rawPort = argv[++i];
+      const parsed = Number.parseInt(rawPort, 10);
+      if (!/^\d+$/.test(rawPort) || !Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        failUsage(`Invalid port "${rawPort}". Expected an integer between 0 and 65535.`);
+      }
+      port = parsed;
+    } else if (arg === '--relay') {
+      if (i + 1 >= argv.length) {
+        failUsage('Missing value for --relay');
+      }
       relayUrl = argv[++i];
-    } else if (!arg.startsWith('-')) {
+    } else if (arg.startsWith('-')) {
+      failUsage(`Unknown option "${arg}"`);
+    } else {
       filePath = arg;
     }
   }
 
   if (!filePath) {
-    console.error('Usage: zorv <file> [--url <web-url>] [--host <addr>] [--port <num>] [--relay <wss-url>]');
-    process.exit(1);
+    failUsage();
   }
 
   return { filePath: resolve(filePath), baseUrl: baseUrl.replace(/\/+$/, ''), host, port, relayUrl };
