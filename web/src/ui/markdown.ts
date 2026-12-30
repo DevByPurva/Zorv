@@ -1,5 +1,6 @@
 export type InlineNode =
   | { type: 'text'; text: string }
+  | { type: 'break' }
   | { type: 'code'; text: string }
   | { type: 'del'; text: string }
   | { type: 'task'; checked: boolean }
@@ -55,6 +56,11 @@ function parseInline(text: string): InlineNode[] {
   return nodes;
 }
 
+function isBlockquoteLine(line: string): boolean {
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line;
+  return normalized === '>' || normalized.startsWith('> ');
+}
+
 export function parseMarkdown(text: string): Block[] {
   const lines = text.split('\n');
   const blocks: Block[] = [];
@@ -94,13 +100,28 @@ export function parseMarkdown(text: string): Block[] {
       continue;
     }
 
-    if (line.startsWith('> ')) {
+    if (isBlockquoteLine(line)) {
       const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].startsWith('> ')) {
-        quoteLines.push(lines[i].slice(2));
+      while (i < lines.length && isBlockquoteLine(lines[i])) {
+        const quoteLine = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+        quoteLines.push(quoteLine === '>' ? '' : quoteLine.slice(2));
         i += 1;
       }
-      blocks.push({ type: 'blockquote', content: parseInline(quoteLines.join(' ')) });
+      const quoteContent: InlineNode[] = [];
+      for (const quoteLine of quoteLines) {
+        if (quoteLine === '') {
+          if (quoteContent.length > 0 && quoteContent[quoteContent.length - 1].type !== 'break') {
+            quoteContent.push({ type: 'break' });
+          }
+          quoteContent.push({ type: 'break' });
+          continue;
+        }
+        if (quoteContent.length > 0 && quoteContent[quoteContent.length - 1].type !== 'break') {
+          quoteContent.push({ type: 'text', text: ' ' });
+        }
+        quoteContent.push(...parseInline(quoteLine));
+      }
+      blocks.push({ type: 'blockquote', content: quoteContent });
       continue;
     }
 
@@ -135,6 +156,8 @@ export function parseMarkdown(text: string): Block[] {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !lines[i].startsWith('```') &&
+      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !isBlockquoteLine(lines[i]) &&
       !/^(#{1,6})\s+/.test(lines[i]) &&
       !lines[i].startsWith('> ') &&
       !/^[-*]\s+/.test(lines[i]) &&
