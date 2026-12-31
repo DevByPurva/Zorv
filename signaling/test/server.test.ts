@@ -529,3 +529,33 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     }
   });
 }
+
+test('signaling server enforces configurable MAX_MESSAGE_BYTES', async () => {
+  const port = 20000 + Math.floor(Math.random() * 10000);
+  const child = spawn(process.execPath, [serverEntry], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      MAX_MESSAGE_BYTES: '128',
+      ALLOWED_ORIGINS: '',
+      AUTH_ENABLED: 'false',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await waitForHealth(port);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    await waitForOpen(ws);
+    const peersMsg = nextJsonMessage(ws);
+    ws.send(JSON.stringify({ type: 'join-room', roomId: 'room-1', peerId: 'peer-a' }));
+    assert.deepEqual(await peersMsg, { type: 'room-peers', roomId: 'room-1', peers: [] });
+
+    const closed = new Promise<number>((resolveClose) => ws.once('close', (code) => resolveClose(code)));
+    ws.send(JSON.stringify({ type: 'signal', to: 'peer-b', from: 'peer-a', data: { pad: 'x'.repeat(256) } }));
+    assert.equal(await closed, 1009);
+  } finally {
+    child.kill('SIGTERM');
+  }
+});
