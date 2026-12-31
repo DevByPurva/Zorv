@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { getOrCreateRoomKeyStateFromHash, type RoomKeyStatus } from '../net/crypto';
 import { P2PTransport, type TrafficEvent, type TransportMode } from '../net/transport';
 import type { DocStats, WorkerRequest, WorkerResponse } from '../worker/crdt.worker';
-import { appendDelta, clearRoom, listRooms, loadRoomState, PersistenceSession, saveSnapshot } from '../worker/persistence';
+import { appendDelta, clearRoom, listRooms, loadRoomState, PersistenceSession, saveSnapshot, formatStorageQuotaWarning, StorageQuotaMonitor } from '../worker/persistence';
 import { EditorPane, type EditorPaneHandle, type LocalTextChange, type RemotePeerCursor } from './EditorPane';
 import { InspectorPanel } from './InspectorPanel';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -207,7 +207,7 @@ export function App() {
   const [remoteCursorsMap, setRemoteCursorsMap] = useState<Record<string, RemotePeerCursor>>({});
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [roomKeyStatus, setRoomKeyStatus] = useState<RoomKeyStatus>('active');
-  const [storageWarning, setStorageWarning] = useState('');
+  const [storageWarning, setStorageWarning] = useState(''); const [persistenceWarning, setPersistenceWarning] = useState('');
   const persistenceRef = useRef<PersistenceSession | null>(null);
   const [decryptFailures, setDecryptFailures] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
@@ -308,7 +308,7 @@ export function App() {
       const session = persistenceRef.current;
       if (!session) return;
       await session.run(async () => {
-        const { recordId, shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current);
+        const { recordId, quota, shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current); if (quota?.shouldCompact) setStorageWarning(formatStorageQuotaWarning(quota));
         if (recordId >= 0) {
           knownOpIdsRef.current.add(recordId);
         }
@@ -321,7 +321,7 @@ export function App() {
   );
 
   useEffect(() => {
-    const worker = new Worker(new URL('../worker/crdt.worker.ts', import.meta.url), {
+    const monitor = new StorageQuotaMonitor((quota) => { if (quota.shouldCompact) { setStorageWarning(formatStorageQuotaWarning(quota)); persistenceRef.current?.scheduleSnapshot(compact); } else if (quota.level === 'ok') { setStorageWarning(''); } }); monitor.start(); const worker = new Worker(new URL('../worker/crdt.worker.ts', import.meta.url), {
       type: 'module',
     });
     workerRef.current = worker;
@@ -350,7 +350,7 @@ export function App() {
       pendingRef.current.clear();
     };
 
-    const session = new PersistenceSession(setStorageWarning, enqueue);
+    const session = new PersistenceSession(setPersistenceWarning, enqueue);
     persistenceRef.current = session;
     let cancelled = false;
 
@@ -419,7 +419,7 @@ export function App() {
     });
 
     return () => {
-      cancelled = true;
+      cancelled = true; monitor.stop();
       session.close();
       persistenceRef.current = null;
       worker.terminate();
@@ -941,7 +941,7 @@ export function App() {
         </div>
       </header>
 
-      {storageWarning && <div role="alert">{storageWarning}</div>}
+      {(persistenceWarning || storageWarning) && <div role="alert">{persistenceWarning || storageWarning}</div>}
 
       {copied && (
         <div className="room-link-toast" role="status" aria-live="polite">
