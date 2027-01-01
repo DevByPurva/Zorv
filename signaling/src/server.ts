@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import { createServer, type IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -14,6 +15,7 @@ interface JoinRoomMessage {
   type: 'join-room';
   roomId: string;
   peerId: string;
+  token?: string;
 }
 
 interface SignalMessage {
@@ -25,14 +27,21 @@ interface SignalMessage {
 
 type InboundMessage = JoinRoomMessage | SignalMessage;
 
+const AUTH_ENABLED = process.env.AUTH_ENABLED === 'true';
+const AUTH_SECRET = process.env.AUTH_SECRET;
+
+if (AUTH_ENABLED && !AUTH_SECRET?.trim()) {
+  throw new Error('AUTH_SECRET is required when AUTH_ENABLED is true');
+}
+
 const PORT = Number.parseInt(process.env.PORT ?? '8080', 10) || 8080;
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_ID_LENGTH = 128;
 const parsePositiveInt = (raw: string | undefined, fallback: number): number => {
   const n = Number.parseInt(raw ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
+const MAX_PAYLOAD_BYTES = parsePositiveInt(process.env.MAX_MESSAGE_BYTES, 64 * 1024);
 const RATE_LIMIT_WINDOW_MS = parsePositiveInt(process.env.RATE_LIMIT_WINDOW_MS, 10_000);
 const RATE_LIMIT_MAX_MSGS = parsePositiveInt(process.env.RATE_LIMIT_MAX_MSGS, 60);
 const RATE_LIMIT_IP_MAX_MSGS = parsePositiveInt(
@@ -116,11 +125,34 @@ function checkRateLimit(ws: ClientSocket): boolean {
 }
 
 const rooms = new Map<string, Map<string, ClientSocket>>();
+let relayedMessages = 0;
 
-function sendJson(ws: WebSocket, payload: unknown): void {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+function formatMetrics(): string {
+  let connectedPeers = 0;
+  for (const room of rooms.values()) {
+    connectedPeers += room.size;
   }
+
+  return [
+    '# HELP zorv_signaling_active_rooms Rooms with at least one peer.',
+    '# TYPE zorv_signaling_active_rooms gauge',
+    `zorv_signaling_active_rooms ${rooms.size}`,
+    '# HELP zorv_signaling_connected_peers Peers currently joined to rooms.',
+    '# TYPE zorv_signaling_connected_peers gauge',
+    `zorv_signaling_connected_peers ${connectedPeers}`,
+    '# HELP zorv_signaling_relayed_messages_total Signals forwarded to peers since startup.',
+    '# TYPE zorv_signaling_relayed_messages_total counter',
+    `zorv_signaling_relayed_messages_total ${relayedMessages}`,
+    '',
+  ].join('\n');
+}
+
+function sendJson(ws: WebSocket, payload: unknown): boolean {
+  if (ws.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  ws.send(JSON.stringify(payload));
+  return true;
 }
 
 function leaveCurrentRoom(ws: ClientSocket): void {
@@ -147,7 +179,42 @@ function leaveCurrentRoom(ws: ClientSocket): void {
   ws.peerId = undefined;
 }
 
+function isAuthorizedForRoom(msg: JoinRoomMessage): boolean {
+  if (!AUTH_ENABLED) {
+    return true;
+  }
+
+  if (typeof msg.token !== 'string' || !msg.token || !AUTH_SECRET) {
+    return false;
+  }
+
+  try {
+    const payload = jwt.verify(msg.token, AUTH_SECRET, {
+      algorithms: ['HS256'],
+    });
+
+    return (
+      typeof payload === 'object' &&
+      payload !== null &&
+      typeof payload.exp === 'number' &&
+      payload.roomId === msg.roomId
+    );
+  } catch {
+    return false;
+  }
+}
+
 function handleJoinRoom(ws: ClientSocket, msg: JoinRoomMessage): void {
+  if (ws.readyState !== WebSocket.OPEN) {
+    return;
+  }
+
+  if (!isAuthorizedForRoom(msg)) {
+    leaveCurrentRoom(ws);
+    ws.close(1008, 'Unauthorized room access');
+    return;
+  }
+
   if (!isValidId(msg.roomId) || !isValidId(msg.peerId)) {
     return;
   }
@@ -220,11 +287,9 @@ function handleSignal(ws: ClientSocket, msg: SignalMessage): void {
   if (!target) {
     return;
   }
-  sendJson(target, {
-    type: 'signal',
-    from: ws.peerId,
-    data: msg.data,
-  });
+  if (sendJson(target, { type: 'signal', from: ws.peerId, data: msg.data })) {
+    relayedMessages++;
+  }
 }
 
 const server = createServer((req, res) => {
@@ -232,6 +297,11 @@ const server = createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/metrics') {
+    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
+    res.end(formatMetrics());
     return;
   }
   res.writeHead(404);
@@ -348,8 +418,10 @@ function gracefulShutdown(): void {
   clearInterval(heartbeat);
 
   for (const client of wss.clients) {
-    if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
+    if (client.readyState === WebSocket.OPEN) {
       client.close(1001, 'Server shutting down');
+    } else if (client.readyState === WebSocket.CONNECTING) {
+      client.terminate();
     }
   }
 
@@ -357,6 +429,7 @@ function gracefulShutdown(): void {
     server.close(() => {
       process.exit(0);
     });
+    server.closeIdleConnections?.();
   });
 
   setTimeout(() => {

@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getOrCreateRoomKeyStateFromHash, type RoomKeyStatus } from '../net/crypto';
 import { P2PTransport, type TrafficEvent, type TransportMode } from '../net/transport';
 import type { DocStats, WorkerRequest, WorkerResponse } from '../worker/crdt.worker';
-import { appendDelta, loadRoomState, PersistenceSession, saveSnapshot } from '../worker/persistence';
+import { appendDelta, clearRoom, listRooms, loadRoomState, PersistenceSession, saveSnapshot, formatStorageQuotaWarning, StorageQuotaMonitor } from '../worker/persistence';
 import { EditorPane, type EditorPaneHandle, type LocalTextChange, type RemotePeerCursor } from './EditorPane';
 import { InspectorPanel } from './InspectorPanel';
 import { MarkdownPreview } from './MarkdownPreview';
+import { getCurrentTheme, saveTheme, type Theme } from './theme';
+import { getNextMenuItemIndex } from './exportMenu';
 
 const PEER_COLORS = [
   '#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#ff7b72', '#39d353',
@@ -38,6 +40,17 @@ function getOrCreateRoomId(): string {
   url.searchParams.set('room', generated);
   window.history.replaceState(null, '', url.toString());
   return generated;
+}
+
+function downloadDocument(roomId: string, text: string, extension: 'md' | 'txt'): void {
+  const type = extension === 'md' ? 'text/markdown' : 'text/plain';
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+  const link = document.createElement('a');
+  link.href = url;
+  // The browser replaces characters that are not allowed in file names.
+  link.download = `${roomId}.${extension}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url));
 }
 
 function generateIdentity(): { clientId: string; peerId: string } {
@@ -123,7 +136,50 @@ function readInitialTransportConfig(): { mode: TransportMode; wsRelayUrl?: strin
 }
 
 export function App() {
-  const [roomId] = useState<string>(() => getOrCreateRoomId());
+  const [roomId, setRoomId] = useState<string>(() => getOrCreateRoomId());
+  const [rooms, setRooms] = useState<string[]>([]);
+  const [showDocsDrawer, setShowDocsDrawer] = useState(false);
+
+  const refreshRooms = useCallback(async () => {
+    try {
+      const stored = await listRooms();
+      setRooms(stored.includes(roomId) ? stored : [roomId, ...stored]);
+    } catch {
+      setRooms((prev) => (prev.includes(roomId) ? prev : [roomId, ...prev]));
+    }
+  }, [roomId]);
+
+  useEffect(() => {
+    void refreshRooms();
+  }, [refreshRooms]);
+
+  const switchRoom = useCallback((nextRoomId: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', nextRoomId);
+    window.history.replaceState(null, '', url.toString());
+    setRoomId(nextRoomId);
+    setShowDocsDrawer(false);
+  }, []);
+
+  const createNewDocument = useCallback(() => {
+    switchRoom(generateRoomId());
+  }, [switchRoom]);
+
+  const deleteDocument = useCallback(async (targetRoomId: string) => {
+    if (!window.confirm('Delete the local copy of "' + targetRoomId + '"? This cannot be undone.')) {
+      return;
+    }
+    try {
+      await clearRoom(targetRoomId);
+    } catch {
+      // Ignore IndexedDB errors when clearing a room
+    }
+    const remaining = rooms.filter((r) => r !== targetRoomId);
+    setRooms(remaining);
+    if (targetRoomId === roomId) {
+      switchRoom(remaining[0] ?? generateRoomId());
+    }
+  }, [roomId, rooms, switchRoom]);
   const initialTransport = useMemo(() => readInitialTransportConfig(), []);
   const identity = useMemo(() => generateIdentity(), []);
 
@@ -133,6 +189,10 @@ export function App() {
   const [showPreview, setShowPreview] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [theme, setTheme] = useState<Theme>(getCurrentTheme);
 
   const [transportMode, setTransportMode] = useState<TransportMode>(initialTransport.mode);
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
@@ -147,7 +207,7 @@ export function App() {
   const [remoteCursorsMap, setRemoteCursorsMap] = useState<Record<string, RemotePeerCursor>>({});
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [roomKeyStatus, setRoomKeyStatus] = useState<RoomKeyStatus>('active');
-  const [storageWarning, setStorageWarning] = useState('');
+  const [storageWarning, setStorageWarning] = useState(''); const [persistenceWarning, setPersistenceWarning] = useState('');
   const persistenceRef = useRef<PersistenceSession | null>(null);
   const [decryptFailures, setDecryptFailures] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
@@ -248,7 +308,7 @@ export function App() {
       const session = persistenceRef.current;
       if (!session) return;
       await session.run(async () => {
-        const { recordId, shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current);
+        const { recordId, quota, shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current); if (quota?.shouldCompact) setStorageWarning(formatStorageQuotaWarning(quota));
         if (recordId >= 0) {
           knownOpIdsRef.current.add(recordId);
         }
@@ -261,7 +321,7 @@ export function App() {
   );
 
   useEffect(() => {
-    const worker = new Worker(new URL('../worker/crdt.worker.ts', import.meta.url), {
+    const monitor = new StorageQuotaMonitor((quota) => { if (quota.shouldCompact) { setStorageWarning(formatStorageQuotaWarning(quota)); persistenceRef.current?.scheduleSnapshot(compact); } else if (quota.level === 'ok') { setStorageWarning(''); } }); monitor.start(); const worker = new Worker(new URL('../worker/crdt.worker.ts', import.meta.url), {
       type: 'module',
     });
     workerRef.current = worker;
@@ -290,7 +350,7 @@ export function App() {
       pendingRef.current.clear();
     };
 
-    const session = new PersistenceSession(setStorageWarning, enqueue);
+    const session = new PersistenceSession(setPersistenceWarning, enqueue);
     persistenceRef.current = session;
     let cancelled = false;
 
@@ -314,7 +374,7 @@ export function App() {
               persisted.snapshot.byteLength >= 3 &&
               persisted.snapshot[0] === 0x5a &&
               persisted.snapshot[1] === 0x53 &&
-              persisted.snapshot[2] === 0x01;
+              persisted.snapshot[2] >= 0x01;
             if (isCompactSnap) {
               const result = await callWorker<Extract<WorkerResponse, { type: 'applyCompactSnapshot' }>>({
                 type: 'applyCompactSnapshot', snapshot: persisted.snapshot,
@@ -359,7 +419,7 @@ export function App() {
     });
 
     return () => {
-      cancelled = true;
+      cancelled = true; monitor.stop();
       session.close();
       persistenceRef.current = null;
       worker.terminate();
@@ -589,6 +649,17 @@ export function App() {
       setCopied(false);
     }
   }, []);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  const nextTheme: Theme = theme === 'dark' ? 'light' : 'dark';
+  const handleToggleTheme = () => {
+    saveTheme(nextTheme);
+    setTheme(nextTheme);
+  };
+
   const handleToggleOffline = useCallback(() => {
     setOffline((prev) => {
       const next = !prev;
@@ -643,6 +714,75 @@ export function App() {
 
   const remotePeers = useMemo(() => Object.values(remoteCursorsMap), [remoteCursorsMap]);
 
+  useEffect(() => {
+    const menuEl = exportMenuRef.current;
+    if (!menuEl) {
+      return;
+    }
+    const handleToggle = (event: Event) => {
+      const nextOpen = (event as Event & { newState?: string }).newState === 'open';
+      setExportMenuOpen(nextOpen);
+      if (nextOpen) {
+        const firstItem = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"]');
+        firstItem?.focus();
+      } else if (menuEl.contains(document.activeElement)) {
+        exportButtonRef.current?.focus();
+      }
+    };
+    menuEl.addEventListener('toggle', handleToggle);
+    return () => {
+      menuEl.removeEventListener('toggle', handleToggle);
+    };
+  }, []);
+
+  const handleExportButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') {
+      return;
+    }
+    const menuEl = exportMenuRef.current;
+    if (!menuEl) {
+      return;
+    }
+    e.preventDefault();
+    if (!exportMenuOpen && typeof menuEl.showPopover === 'function') {
+      menuEl.showPopover();
+    }
+    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    if (items.length > 0) {
+      const idx = e.key === 'ArrowUp' ? items.length - 1 : 0;
+      items[idx].focus();
+    }
+  };
+
+  const handleExportMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const menuEl = exportMenuRef.current;
+    if (!menuEl) {
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof menuEl.hidePopover === 'function') {
+        menuEl.hidePopover();
+      }
+      exportButtonRef.current?.focus();
+      return;
+    }
+    if (e.key === 'Tab') {
+      if (typeof menuEl.hidePopover === 'function') {
+        menuEl.hidePopover();
+      }
+      return;
+    }
+    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex = getNextMenuItemIndex(currentIndex, items.length, e.key);
+    if (nextIndex !== null) {
+      e.preventDefault();
+      items[nextIndex].focus();
+    }
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -655,9 +795,97 @@ export function App() {
             <span>room</span>
             <strong>{roomId}</strong>
           </div>
-          <button type="button" className="btn" onClick={() => void handleCopyLink()}>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Documents"
+            title="Switch or manage local documents"
+            onClick={() => {
+              void refreshRooms();
+              setShowDocsDrawer((prev) => !prev);
+            }}
+          >
+            Docs ({rooms.length})
+          </button>
+          {showDocsDrawer && (
+            <div className="docs-drawer" role="region" aria-label="Local documents">
+              <div className="docs-drawer-header">
+                <strong>Local Documents</strong>
+                <button type="button" className="btn" aria-label="New document" onClick={createNewDocument}>
+                  + New
+                </button>
+              </div>
+              <ul className="docs-drawer-list">
+                {rooms.map((id) => (
+                  <li key={id} className="docs-drawer-item">
+                    <button
+                      type="button"
+                      className={id === roomId ? 'btn btn-active' : 'btn'}
+                      onClick={() => switchRoom(id)}
+                    >
+                      {id}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Delete ${id}`}
+                      onClick={() => void deleteDocument(id)}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <button type="button" className="btn" aria-label="Copy room link" title="Copy room link" onClick={() => void handleCopyLink()}>
             {copied ? 'Copied!' : 'Copy Room Link'}
           </button>
+          <div>
+            <button
+              ref={exportButtonRef}
+              type="button"
+              className="btn"
+              disabled={!ready}
+              aria-label="Export"
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+              aria-controls="export-menu"
+              title="Download the document"
+              popoverTarget="export-menu"
+              onKeyDown={handleExportButtonKeyDown}
+            >
+              Export ▾
+            </button>
+            <div
+              id="export-menu"
+              ref={exportMenuRef}
+              className="export-menu"
+              popover="auto"
+              role="menu"
+              aria-label="Export options"
+              onKeyDown={handleExportMenuKeyDown}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-full"
+                popoverTarget="export-menu"
+                onClick={() => downloadDocument(roomId, previewText, 'md')}
+              >
+                Markdown (.md)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-full"
+                popoverTarget="export-menu"
+                onClick={() => downloadDocument(roomId, previewText, 'txt')}
+              >
+                Plain text (.txt)
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="topbar-right">
@@ -666,6 +894,7 @@ export function App() {
             className="btn"
             disabled={!ready || !canUndo}
             onClick={handleUndo}
+            aria-label="Undo"
             title="Undo (Ctrl+Z / Cmd+Z)"
           >
             Undo
@@ -675,6 +904,7 @@ export function App() {
             className="btn"
             disabled={!ready || !canRedo}
             onClick={handleRedo}
+            aria-label="Redo"
             title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
           >
             Redo
@@ -682,6 +912,9 @@ export function App() {
           <button
             type="button"
             className={`btn ${showPreview ? 'btn-active' : ''}`}
+            aria-label="Preview"
+            aria-pressed={showPreview}
+            title="Toggle markdown preview"
             onClick={() => setShowPreview((v) => !v)}
           >
             Preview
@@ -689,14 +922,26 @@ export function App() {
           <button
             type="button"
             className={`btn ${showInspector ? 'btn-active' : ''}`}
+            aria-label="Inspector"
+            aria-pressed={showInspector}
+            title="Toggle CRDT inspector"
             onClick={() => setShowInspector((v) => !v)}
           >
             Inspector
           </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label={`Switch to ${nextTheme} theme`}
+            title={`Switch to ${nextTheme} theme`}
+            onClick={handleToggleTheme}
+          >
+            {nextTheme === 'light' ? 'Light' : 'Dark'}
+          </button>
         </div>
       </header>
 
-      {storageWarning && <div role="alert">{storageWarning}</div>}
+      {(persistenceWarning || storageWarning) && <div role="alert">{persistenceWarning || storageWarning}</div>}
 
       {copied && (
         <div className="room-link-toast" role="status" aria-live="polite">
@@ -709,6 +954,7 @@ export function App() {
           {ready ? (
             <EditorPane
               ref={editorRef}
+              theme={theme}
               initialText={initialText}
               remotePeers={remotePeers}
               onLocalChanges={handleLocalChanges}

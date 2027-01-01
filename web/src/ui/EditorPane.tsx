@@ -1,8 +1,9 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
-import { EditorState, Prec } from '@codemirror/state';
+import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
+import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
   applyRemoteTextToView,
@@ -12,6 +13,8 @@ import {
   type LocalTextChange,
   type RemotePeerCursor,
 } from '@zorv/codemirror';
+import { statusBar } from './statusBar';
+import type { Theme } from './theme';
 
 export type { LocalTextChange, RemotePeerCursor };
 
@@ -20,7 +23,12 @@ export interface EditorPaneHandle {
   setInitialText: (text: string) => void;
 }
 
+function editorTheme(theme: Theme): Extension {
+  return theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle);
+}
+
 interface EditorPaneProps {
+  theme: Theme;
   initialText: string;
   remotePeers: RemotePeerCursor[];
   onLocalChanges: (changes: LocalTextChange[]) => void;
@@ -30,11 +38,12 @@ interface EditorPaneProps {
 }
 
 export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(
-  { initialText, remotePeers, onLocalChanges, onCursorChange, onUndo, onRedo },
+  { theme, initialText, remotePeers, onLocalChanges, onCursorChange, onUndo, onRedo },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const themeCompartmentRef = useRef(new Compartment());
   const onLocalChangesRef = useRef(onLocalChanges);
   const onCursorChangeRef = useRef(onCursorChange);
   const onUndoRef = useRef(onUndo);
@@ -115,9 +124,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(function
         crdtUndoKeymap,
         keymap.of(defaultKeymap),
         markdown(),
-        oneDark,
+        themeCompartmentRef.current.of(editorTheme(theme)),
         collab,
         EditorView.lineWrapping,
+        statusBar,
       ],
     });
 
@@ -132,6 +142,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(function
       viewRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(editorTheme(theme)),
+    });
+  }, [theme]);
 
   useEffect(() => {
     if (viewRef.current) {

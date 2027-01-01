@@ -111,61 +111,6 @@ DocHandle* from_handle(uint32_t handle) {
     return lookup_handle<DocHandle>(handle);
 }
 
-bool read_u8(std::span<const uint8_t>& input, uint8_t& out) {
-    if (input.empty()) {
-        return false;
-    }
-    out = input.front();
-    input = input.subspan(1);
-    return true;
-}
-
-bool read_item_id(std::span<const uint8_t>& input, crdt::ItemId& out) {
-    return crdt::codec::read_varint_u64(input, out.client_id) &&
-           crdt::codec::read_varint_u32(input, out.clock);
-}
-
-bool read_insert_op(std::span<const uint8_t>& input, crdt::Operation& op) {
-    uint8_t flags = 0;
-    if (!read_u8(input, flags)) {
-        return false;
-    }
-    if ((flags & ~0x06U) != 0) {
-        return false;
-    }
-    op.kind = crdt::Operation::Kind::Insert;
-    if (!read_item_id(input, op.id)) {
-        return false;
-    }
-    if ((flags & 0x02U) != 0) {
-        crdt::ItemId left{};
-        if (!read_item_id(input, left)) {
-            return false;
-        }
-        op.left_origin = left;
-    } else {
-        op.left_origin.reset();
-    }
-    if ((flags & 0x04U) != 0) {
-        crdt::ItemId right{};
-        if (!read_item_id(input, right)) {
-            return false;
-        }
-        op.right_origin = right;
-    } else {
-        op.right_origin.reset();
-    }
-    uint64_t text_len = 0;
-    if (!crdt::codec::read_varint_u64(input, text_len) || text_len > input.size()) {
-        return false;
-    }
-    const size_t n = static_cast<size_t>(text_len);
-    op.text.assign(reinterpret_cast<const char*>(input.data()), n);
-    input = input.subspan(n);
-    op.delete_len = 0;
-    return true;
-}
-
 void write_delta_from_ops(
     std::vector<uint8_t>& out,
     const std::vector<crdt::Operation>& inserts,
@@ -282,53 +227,9 @@ uint32_t doc_apply_delta(uint32_t handle, const uint8_t* data, size_t len) {
     if (h == nullptr || data == nullptr || len == 0) {
         return 0;
     }
-    std::span<const uint8_t> input(data, len);
-
-    uint64_t insert_count = 0;
-    if (!crdt::codec::read_varint_u64(input, insert_count) || insert_count > input.size()) {
-        return 0;
-    }
-    std::vector<crdt::Operation> inserts;
-    inserts.reserve(static_cast<size_t>(insert_count));
-    for (uint64_t i = 0; i < insert_count; ++i) {
-        crdt::Operation op;
-        if (!read_insert_op(input, op)) {
-            return 0;
-        }
-        inserts.push_back(std::move(op));
-    }
-
-    uint64_t delete_count = 0;
-    if (!crdt::codec::read_varint_u64(input, delete_count) || delete_count > input.size()) {
-        return 0;
-    }
-    std::vector<crdt::Operation> deletes;
-    deletes.reserve(static_cast<size_t>(delete_count));
-    for (uint64_t i = 0; i < delete_count; ++i) {
-        crdt::Operation op;
-        op.kind = crdt::Operation::Kind::Delete;
-        if (!crdt::codec::read_varint_u64(input, op.id.client_id) ||
-            !crdt::codec::read_varint_u32(input, op.id.clock) ||
-            !crdt::codec::read_varint_u32(input, op.delete_len)) {
-            return 0;
-        }
-        deletes.push_back(std::move(op));
-    }
-
-    if (!input.empty()) {
-        return 0;
-    }
-
     uint32_t integrated = 0;
-    for (const auto& op : inserts) {
-        if (h->doc.integrate(op)) {
-            ++integrated;
-        }
-    }
-    for (const auto& del : deletes) {
-        if (h->doc.integrate(del)) {
-            ++integrated;
-        }
+    if (!crdt::codec::apply_delta(h->doc, std::span<const uint8_t>(data, len), &integrated)) {
+        return 0;
     }
     return integrated;
 }

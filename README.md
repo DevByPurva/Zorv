@@ -1,31 +1,53 @@
-# Zorv (CRDT STUDIO)
+# Zorv (CRDT - STUDIO)
 
 Local-first peer-to-peer collaborative code and Markdown studio built on a custom C++20 YATA/Fugue-inspired CRDT engine compiled to WebAssembly.
 
 ## Architecture Overview
 
-```text
-+-----------------------------------------------------------------------+
-|  Browser Main Thread (React + CodeMirror 6)                           |
-|  - Local editor transactions & remote cursor/text patches             |
-|  - Chaos Inspector (latency/drop simulation & live CRDT stats)        |
-+-----------------------------------+-----------------------------------+
-                                    | postMessage (binary deltas)
-                                    v
-+-----------------------------------------------------------------------+
-|  Dedicated Web Worker (web/src/worker/crdt.worker.ts)                 |
-|  - Zorv C++20 -> Emscripten ES6 WASM (46.03 KiB crdt_engine.wasm)    |
-|  - B+ Tree block index, RLE coalescing, varint binary codec           |
-+-----------------+---------------------------------+-------------------+
-                  |                                 |
-                  v                                 v
-+---------------------------------+   +---------------------------------+
-|  IndexedDB Persistence          |   |  P2P Transport Layer            |
-|  - Local binary snapshot log    |   |  - WebRTC DataChannels (Mesh)   |
-|  - Offline-first boot & reload  |   |  - BroadcastChannel (same-tab)  |
-+---------------------------------+   |  - WebSocket SDP/ICE Signaling  |
-                                      +---------------------------------+
+```mermaid
+flowchart TB
+    subgraph Browser["Browser Client (Local-First)"]
+        subgraph MainThread["Main Thread (web/src/ui)"]
+            UI["React UI: App, EditorPane (CodeMirror 6 + @zorv/codemirror), MarkdownPreview, InspectorPanel"]
+            IDB[("IndexedDB (web/src/worker/persistence.ts) - AES-256-GCM encrypted ops & snapshots")]
+            Transport["P2P Transport (transport.ts)"]
+        end
+
+        subgraph Worker["Dedicated Web Worker (web/src/worker/crdt.worker.ts)"]
+            Core["@zorv/core (ZorvDoc)"]
+            WASM["crdt_engine.wasm (C++20 YataDoc, UndoManager, Binary Codec)"]
+            Core --> WASM
+        end
+
+        UI <-->|"postMessage (binary deltas & state vectors)"| Worker
+        UI <-->|"Load / append / compact encrypted records"| IDB
+        UI <-->|"Local deltas, remote sync & cursor presence"| Transport
+    end
+
+    subgraph SignalingInfra["Signaling & NAT Traversal (No Document Sync)"]
+        Signaling["Signaling Server (signaling/src/server.ts) - Stateless WebSocket JSON relay"]
+        ICE["STUN / TURN Servers (ICE Discovery / Relay)"]
+    end
+
+    subgraph SyncTargets["Document & Presence Sync Peers"]
+        Peers["Remote Browser Peers"]
+        Tabs["Same-Origin Browser Tabs"]
+        Relay["Binary WS Relay / @zorv/cli (ws-relay mode)"]
+    end
+
+    Transport <-->|"JSON over WebSocket (join-room, SDP, ICE)"| Signaling
+    Transport <-.->|"ICE candidate discovery / TURN relay"| ICE
+    Transport <-->|"WebRTC DataChannels: crdt (ordered) & presence (unreliable)"| Peers
+    Transport <-->|"BroadcastChannel (crdt-studio:roomId)"| Tabs
+    Transport <-->|"Encrypted binary WebSocket frames"| Relay
 ```
+
+### Component Interactions
+- **Main Thread UI (`web/src/ui/`)**: `App.tsx` derives or imports the room `CryptoKey` from the URL `#key` fragment via `web/src/net/crypto.ts`, coordinates serialized worker RPC calls, and manages persistence and `P2PTransport` alongside CodeMirror 6 (`@zorv/codemirror`), live Markdown preview, and the Inspector.
+- **Dedicated Web Worker (`web/src/worker/crdt.worker.ts`)**: Runs `@zorv/core` (`ZorvDoc`) backed by the Emscripten-compiled C++20 `crdt_engine.wasm` module off the main thread, exchanging binary deltas, state vectors, undo/redo state, and compact snapshots via `postMessage`.
+- **IndexedDB Persistence (`web/src/worker/persistence.ts`)**: Directly calls `encryptFramePayload` / `decryptFramePayload` from `web/src/net/crypto.ts` (AES-256-GCM) to store binary operation logs (`ops`) and compact them into snapshots and undo state (`snapshots`) for offline-first reload.
+- **P2P Transport (`web/src/net/transport.ts`)**: Directly encrypts/decrypts tagged frames (`state-vector`, `delta`, `presence`) with `web/src/net/crypto.ts` and synchronizes peers over WebRTC DataChannels (`crdt` ordered/reliable; `presence` unordered with `maxRetransmits: 0`), same-origin `BroadcastChannel`, or binary WebSocket frames (`ws-relay` mode).
+- **Signaling Server (`signaling/src/server.ts`)**: Stateless WebSocket server that relays JSON `join-room` and WebRTC `signal` (SDP/ICE) messages between peers; document edits and sync frames are sent over WebRTC, `BroadcastChannel`, or `ws-relay` rather than this JSON signaling protocol.
 
 ### Core Engineering Principles
 - **Local-first P2P**: Collaborative editing with peer-to-peer synchronization and IndexedDB local persistence.
@@ -41,6 +63,18 @@ Local-first peer-to-peer collaborative code and Markdown studio built on a custo
 - `benchmarks/` — Comparative benchmark suite (`Yjs` allowed here only) and raw CSV output.
 
 ## Build & Test Commands
+
+### Workspace tests
+
+From the repository root, build the packages before running their tests against the compiled output:
+
+```bash
+npm ci
+npm run build
+npm test
+```
+
+This runs the core, CodeMirror, CLI, MCP, adapters and web test suites. Run the native engine, signaling server and Playwright tests separately.
 
 ### 1. C++20 Engine & Property-Based Fuzz Tests (GCC/Clang)
 ```bash
@@ -126,3 +160,53 @@ Measured with `node --expose-gc benchmarks/run_bench.mjs` (Node.js v26.14.0, com
 | Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 446,694 | 21.00 | 1356.53 | 129,063 | 0.0124 |
 
 Raw CSV data is stored in [benchmarks/results.csv](./benchmarks/results.csv).
+
+### Optional signaling room authentication
+
+The signaling server supports optional JWT-based room authentication.
+Authentication is disabled by default for local development.
+
+| Environment variable | Description | Default |
+| --- | --- | --- |
+| `AUTH_ENABLED` | Enable room authentication | `false` |
+| `AUTH_SECRET` | Shared HS256 signing secret | Unset |
+
+To enable authentication:
+
+```bash
+# Generate a secret once:
+openssl rand -hex 32
+
+# Store it securely and share it with the token-issuing backend.
+# Load the same stored secret into AUTH_SECRET on every restart.
+AUTH_ENABLED=true AUTH_SECRET="${AUTH_SECRET:?Set the stored signing secret}" npm start
+```
+
+When authentication is enabled, clients must include a signed JWT
+in their `join-room` message:
+
+```json
+{
+  "type": "join-room",
+  "roomId": "room-1",
+  "peerId": "peer-a",
+  "token": "<signed-jwt>"
+}
+```
+
+Tokens must use HS256 and contain a matching `roomId` claim
+and a valid expiration (`exp`) claim.
+
+Missing, invalid, expired, or mismatched tokens are rejected
+with WebSocket close code `1008`.
+
+The server refuses to start if authentication is enabled
+without a signing secret.
+
+Generate tokens in a trusted backend. Never expose the signing
+secret to browser clients or commit it to version control.
+Use secure WebSocket connections (WSS) in production.
+
+Authentication is enforced when joining or switching rooms.
+Token issuance, frontend integration, and continuous session
+expiration enforcement are outside the scope of this feature.

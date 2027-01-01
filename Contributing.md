@@ -1,9 +1,9 @@
 # Contributing to Zorv
 
-Thank you for your interest in contributing to **Zorv**! Whether this is your first open-source pull request or you are a systems engineer diving into CRDT internals, we're glad to have you here.
-If you like this project, please star it. It will help this project to grow and reach ore people.
+We are truly grateful that you visited **Zorv** and are considering contributing! Whether this is your first open-source pull request or you are a systems engineer diving into CRDT internals, your time, curiosity, and effort mean a lot to us.
+If you enjoy this project, please consider giving it a star—it helps Zorv grow and reach more contributors like you.
 
-Zorv is a participating project in **Winter of Code Social (WOCS) 2026** as well as **Social Winter of Code 2026** Please read this guide carefully before claiming an issue or opening a pull request.
+Zorv is proud to participate in **Winter of Code Social (WOCS) 2026**, **Social Winter of Code (SWoC) 2026**, and **Elite Coders Winter of Code (ECWoC)**, and we also warmly welcome independent contributors. Please read this guide carefully before claiming an issue or opening a pull request.
 
 ---
 
@@ -238,14 +238,14 @@ cd bindings/go && go test ./...
 
 ---
 
-## Contribution Workflow (WOCS 2026)
+## Contribution Workflow (WOCS, SWoC & ECWoC 2026)
 
-1. **Find an issue:** Browse open GitHub Issues and look for `level 1`, `level 2`, or `level 3` labels.
+1. **Find an issue:** Browse open GitHub Issues and look for `level 1`, `level 2`, or `level 3` labels (and `wocs` / `SWOC` program labels).
 2. **Claim the issue first:** Leave a comment explaining briefly how you plan to approach it, and wait to be assigned before starting major work so efforts aren't duplicated.
 3. **Implement your changes:** Keep PRs focused on a single issue. Do not include unrelated formatting changes.
 4. **Verify locally:** Run the relevant build and test commands listed above.
 5. **Open a Pull Request:**
-   - Reference the issue in your PR description (e.g., `Closes #42`).
+   - Use the PR template, check your program (`WOCS`, `SWoC`, `ECWoC`, or `Independent`), and link the issue (e.g., `Closes #42`).
    - Include a brief summary of what changed and how you tested it.
    - Make sure all **GitHub Actions CI checks** pass.
 6. **Respond to review feedback:** Mentors or Project Admins will review your PR and may request updates. Once approved and labeled, it will be merged into `main`.
@@ -254,15 +254,33 @@ cd bindings/go && go test ./...
 
 ---
 
-## Labeling & Difficulty Levels
+## Program Rules & Point Systems
 
-For **Winter of Code Social (WOCS) 2026**, every eligible merged PR must carry the **`WOCS`** label and **one** difficulty label **before merging**:
+### Winter of Code Social (WOCS) 2026
+- **Required labels:** Every eligible merged PR must carry the **`wocs`** label and **one** difficulty label (`level 1`, `level 2`, or `level 3`) **before merging**.
+- **Rules:**
+  - Claim an issue and wait for assignment before opening a PR.
+  - One PR per issue; keep changes scoped and clean.
+  - All CI checks and local tests must pass.
 
 | Label | Scope | WOCS Points |
 | :--- | :--- | :---: |
 | `level 1` | Docs, README improvements, small bug fixes, beginner-friendly tasks | 2 points |
 | `level 2` | Moderate features, new adapters, UI improvements, test suites | 5 points |
 | `level 3` | Complex features, editor bindings, native bindings, core CRDT/engine work | 11 points |
+
+### Social Winter of Code (SWoC) 2026
+- **Required labels:** Every eligible merged PR must carry the **`SWOC`** label and **one** difficulty label (`level 1`, `level 2`, or `level 3`) **before merging**.
+- **Rules:**
+  - Comment on the issue you wish to work on and wait to be assigned.
+  - Follow the PR template and check **SWoC (Social Winter of Code)**.
+  - Blind, auto-generated, or spam PRs will be closed without points.
+
+| Label | Scope | SWoC Points |
+| :--- | :--- | :---: |
+| `level 1` | Docs, README improvements, small bug fixes, beginner-friendly tasks | Easy (per SWoC guidelines) |
+| `level 2` | Moderate features, new adapters, UI improvements, test suites | Medium (per SWoC guidelines) |
+| `level 3` | Complex features, editor bindings, native bindings, core CRDT/engine work | Hard (per SWoC guidelines) |
 
 *Note: Difficulty labels are assigned at the discretion of Project Admins and Mentors. Once a PR is merged, its assigned level is final.*
 
