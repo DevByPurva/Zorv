@@ -106,7 +106,7 @@ export function InspectorPanel({
           </span>
         </div>
 
-        <div className="conn-row">
+        <div className="conn-row" role="status" aria-live="polite" aria-label={`Connection status: ${badgeLabel}, ${e2eeLabel}`}>
           <span className={`conn-badge ${badgeClass}`}>
             <span className="conn-badge-dot" />
             {badgeLabel}
@@ -130,6 +130,9 @@ export function InspectorPanel({
           <button
             type="button"
             className={`segmented-btn ${transportMode === 'webrtc' ? 'active' : ''}`}
+            aria-label="WebRTC transport"
+            aria-pressed={transportMode === 'webrtc'}
+            title="Use WebRTC transport"
             onClick={() => onModeChange('webrtc')}
           >
             WebRTC
@@ -137,6 +140,9 @@ export function InspectorPanel({
           <button
             type="button"
             className={`segmented-btn ${transportMode === 'broadcast' ? 'active' : ''}`}
+            aria-label="Local multi-tab transport"
+            aria-pressed={transportMode === 'broadcast'}
+            title="Use local multi-tab transport"
             onClick={() => onModeChange('broadcast')}
           >
             Local Multi-Tab
@@ -145,6 +151,9 @@ export function InspectorPanel({
             <button
               type="button"
               className={`segmented-btn ${transportMode === 'ws-relay' ? 'active' : ''}`}
+              aria-label="WebSocket direct transport"
+              aria-pressed={transportMode === 'ws-relay'}
+              title="Use WebSocket direct transport"
               onClick={() => onModeChange('ws-relay')}
             >
               WebSocket Direct
@@ -202,6 +211,9 @@ export function InspectorPanel({
           <button
             type="button"
             className={`btn ${offline ? 'btn-danger' : ''}`}
+            aria-label={offline ? 'Go online' : 'Simulate offline'}
+            aria-pressed={offline}
+            title={offline ? 'Go back online' : 'Simulate going offline'}
             onClick={onToggleOffline}
           >
             {offline ? 'Go Online' : 'Simulate Offline'}
@@ -209,6 +221,9 @@ export function InspectorPanel({
           <button
             type="button"
             className={`btn ${reorderEnabled ? 'btn-active' : ''}`}
+            aria-label="Reorder packets"
+            aria-pressed={reorderEnabled}
+            title="Toggle packet reordering"
             onClick={onToggleReorder}
           >
             {reorderEnabled ? 'Reorder: ON' : 'Reorder Packets'}
@@ -226,6 +241,7 @@ export function InspectorPanel({
             max={2000}
             step={50}
             value={latencyMs}
+            aria-label="Artificial latency in milliseconds"
             onChange={(e) => onLatencyChange(Number(e.target.value))}
           />
         </div>
@@ -241,6 +257,7 @@ export function InspectorPanel({
             max={50}
             step={5}
             value={Math.round(dropRate * 100)}
+            aria-label="Packet drop rate percent"
             onChange={(e) => onDropRateChange(Number(e.target.value) / 100)}
           />
         </div>
@@ -249,6 +266,8 @@ export function InspectorPanel({
           type="button"
           className="btn btn-primary btn-full"
           disabled={offline}
+          aria-label="Force re-sync (state vector)"
+          title="Force re-sync using the state vector"
           onClick={onForceResync}
         >
           Force Re-Sync (State Vector)

@@ -1,0 +1,28 @@
+name: Prompt Program on Issue Claim
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  prompt-program:
+    if: ${{ !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && github.event.comment.user.login != github.repository_owner }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check comment and reply if program not mentioned
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.comment.body || '';
+            if (body.toLowerCase().includes('assign')) return;
+
+            const user = context.payload.comment.user.login;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `Hi @${user}, thanks for your interest in contributing to Zorv!\n\nPlease mention which program you are participating in (**WOCS**, **SWoC**, **ECWoC**, or **Independent**) and include \`assign\` in your comment so that maintainers can assign the issue and apply the appropriate label to it and its connecting PR.`
+            });

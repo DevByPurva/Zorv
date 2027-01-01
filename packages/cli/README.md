@@ -14,6 +14,7 @@ npx zorv README.md
 - `--host <addr>` — Interface address to bind (default: `127.0.0.1`; pass `0.0.0.0` or your LAN IP for local network access).
 - `--port <num>` — WebSocket port to bind (default: `8080`).
 - `--relay <wss-url>` — External WebSocket relay URL to embed in the shareable room link.
+- `--no-color` — Disable ANSI colors in terminal output (also disabled when `NO_COLOR` is set to a non-empty value).
 
 ### Remote Teammates (Cloudflare Tunnel)
 
